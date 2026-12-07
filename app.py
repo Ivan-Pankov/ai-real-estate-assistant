@@ -5,6 +5,7 @@ from pathlib import Path
 import streamlit as st
 
 from assistant import search_properties, describe_criteria, extract_budget
+from ai_client import get_ai_response
 
 
 st.set_page_config(
@@ -254,6 +255,13 @@ def compare_properties(first, second, family_question=False, language="ru"):
             lines.append(
                 f"- **Bedrooms:** both properties have {first['bedrooms']}."
             )
+        else:
+            more_bedrooms = first if first["bedrooms"] > second["bedrooms"] else second
+            fewer_bedrooms = second if more_bedrooms is first else first
+            lines.append(
+                f"- **Bedrooms:** {more_bedrooms['id']} has "
+                f"{more_bedrooms['bedrooms']} vs {fewer_bedrooms['bedrooms']}."
+            )
         if first["bathrooms"] == second["bathrooms"]:
             lines.append(
                 f"- **Bathrooms:** both properties have {first['bathrooms']}."
@@ -269,6 +277,14 @@ def compare_properties(first, second, family_question=False, language="ru"):
             lines.append(
                 f"- **Спальни:** у обоих вариантов одинаково, {first['bedrooms']}."
             )
+        else:
+            more_bedrooms = first if first["bedrooms"] > second["bedrooms"] else second
+            fewer_bedrooms = second if more_bedrooms is first else first
+            lines.append(
+                f"- **Спальни:** у {more_bedrooms['id']} "
+                f"{more_bedrooms['bedrooms']}, у {fewer_bedrooms['id']} "
+                f"{fewer_bedrooms['bedrooms']}."
+            )
         if first["bathrooms"] == second["bathrooms"]:
             lines.append(
                 f"- **Ванные:** у обоих вариантов одинаково, {first['bathrooms']}."
@@ -281,8 +297,10 @@ def compare_properties(first, second, family_question=False, language="ru"):
                 "### Recommendation for a family with children",
                 "",
                 f"I would tentatively recommend **{larger['id']}** because "
-                f"it has more living space ({larger['area_m2']} m²), "
-                "while the number of bedrooms and bathrooms is the same.",
+                f"it has more living space ({larger['area_m2']} m²) "
+                f"and {larger['bedrooms']} bedrooms, compared with "
+                f"{second['bedrooms'] if larger is first else first['bedrooms']} "
+                f"in {second['id'] if larger is first else first['id']}.",
                 "",
                 f"However, **{cheaper['id']}** costs ${price_difference:,} less. "
                 "That could leave more room in your budget for furnishing the home.",
@@ -297,8 +315,10 @@ def compare_properties(first, second, family_question=False, language="ru"):
                 "### Рекомендация для семьи с детьми",
                 "",
                 f"Я бы предварительно выделила **{larger['id']}**: "
-                f"у него больше площадь ({larger['area_m2']} м²), "
-                "при этом количество спален и ванных такое же.",
+                f"у него больше площадь ({larger['area_m2']} м²) "
+                f"и {larger['bedrooms']} спальни, по сравнению с "
+                f"{second['bedrooms'] if larger is first else first['bedrooms']} "
+                f"в объекте {second['id'] if larger is first else first['id']}.",
                 "",
                 f"Но **{cheaper['id']}** дешевле на ${price_difference:,}. "
                 "Это может быть важным преимуществом, если вы хотите "
@@ -347,6 +367,10 @@ def get_emily_response(message, properties, language="ru"):
             selected = st.session_state.get(
                 "emily_last_results", []
             )[:2]
+
+            if len(selected) < 2:
+                search_results, _ = search_properties(properties, query)
+                selected = search_results[:2]
 
         if len(selected) == 2:
             min_budget, max_budget = extract_budget(query)
@@ -415,7 +439,7 @@ def get_emily_response(message, properties, language="ru"):
     greeting_words = (
         "hello", "hi", "привет", "здравствуй", "добрый день"
     )
-    if any(word in query.lower() for word in greeting_words):
+    if any(re.search(rf"\b{re.escape(word)}\b", query.lower()) for word in greeting_words):
         if en:
             return (
                 "Hello! I'm Emily. I can help you find a house or apartment "
@@ -549,12 +573,50 @@ def get_emily_response(message, properties, language="ru"):
     )
 
 
+
+def get_emily_reply(message):
+    """Route Emily requests to Demo Mode or OpenAI AI Mode."""
+
+    if st.session_state.get("emily_mode", "demo") == "demo":
+        return get_emily_response(message, properties, LANG)
+
+    try:
+        api_key = st.secrets.get("OPENAI_API_KEY")
+    except Exception:
+        api_key = None
+
+    if not api_key:
+        return (
+            "OpenAI API key is not configured. Add OPENAI_API_KEY "
+            "to .streamlit/secrets.toml."
+            if LANG == "en" else
+            "Ключ OpenAI API пока не настроен. Добавьте OPENAI_API_KEY "
+            "в файл .streamlit/secrets.toml."
+        )
+
+    try:
+        history = st.session_state.get("emily_messages", [])[:-1]
+        return get_ai_response(
+            message=message,
+            properties=properties,
+            history=history,
+            language=LANG,
+            api_key=api_key
+        )
+    except Exception as error:
+        return (
+            f"OpenAI request failed: {error}"
+            if LANG == "en" else
+            f"Ошибка запроса к OpenAI: {error}"
+        )
+
+
 def set_emily_query(query):
     st.session_state.emily_messages.append(
         {"role": "user", "content": query}
     )
 
-    answer = get_emily_response(query, properties, LANG)
+    answer = get_emily_reply(query)
 
     if isinstance(answer, dict):
         st.session_state.emily_messages.append(
@@ -621,6 +683,35 @@ with st.container(border=True):
 st.divider()
 st.subheader("💬 Chat with Emily" if LANG == "en" else "💬 Чат с Emily")
 
+if "emily_mode" not in st.session_state:
+    st.session_state.emily_mode = "demo"
+
+st.radio(
+    "Response mode" if LANG == "en" else "Режим ответов",
+    options=["demo", "ai"],
+    format_func=lambda mode: (
+        "Demo Mode" if mode == "demo" else "AI Mode"
+    ),
+    horizontal=True,
+    key="emily_mode"
+)
+
+if LANG == "en":
+    mode_caption = (
+        "Local Python logic"
+        if st.session_state.emily_mode == "demo"
+        else "Powered by OpenAI API"
+    )
+else:
+    mode_caption = (
+        "Локальная логика Python"
+        if st.session_state.emily_mode == "demo"
+        else "Работает через OpenAI API"
+    )
+
+st.caption(mode_caption)
+
+
 
 if "emily_messages" not in st.session_state:
     st.session_state.emily_messages = [
@@ -667,7 +758,7 @@ with st.container(border=True):
             {"role": "user", "content": user_message}
         )
 
-        answer = get_emily_response(user_message, properties, LANG)
+        answer = get_emily_reply(user_message)
 
         if isinstance(answer, dict):
             st.session_state.emily_messages.append(
