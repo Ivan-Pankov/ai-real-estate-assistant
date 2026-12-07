@@ -58,7 +58,12 @@ def extract_budget(query: str) -> tuple[int | None, int | None]:
             multiplier = 1_000_000
 
         before = text[max(0, match.start() - 8):match.start()]
-        has_currency = "$" in before or "usd" in before
+        after = text[match.end():match.end() + 20]
+        has_currency = (
+            "$" in before
+            or "usd" in before
+            or bool(re.match(r"\s*(?:доллар(?:ов|а|ы)?|долл\.?|dollars?)", after))
+        )
 
         tokens.append({
             "value": int(number * multiplier),
