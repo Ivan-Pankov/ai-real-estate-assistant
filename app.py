@@ -1,3 +1,4 @@
+import hmac
 import json
 import re
 from pathlib import Path
@@ -575,9 +576,12 @@ def get_emily_response(message, properties, language="ru"):
 
 
 def get_emily_reply(message):
-    """Route Emily requests to Demo Mode or OpenAI AI Mode."""
+    """Route Emily requests to Demo Mode or authorized OpenAI AI Mode."""
 
-    if st.session_state.get("emily_mode", "demo") == "demo":
+    ai_authorized = st.session_state.get("ai_access_granted", False)
+    ai_selected = st.session_state.get("emily_mode", "demo") == "ai"
+
+    if not ai_authorized or not ai_selected:
         return get_emily_response(message, properties, LANG)
 
     try:
@@ -587,11 +591,9 @@ def get_emily_reply(message):
 
     if not api_key:
         return (
-            "OpenAI API key is not configured. Add OPENAI_API_KEY "
-            "to .streamlit/secrets.toml."
+            "OpenAI API key is not configured."
             if LANG == "en" else
-            "Ключ OpenAI API пока не настроен. Добавьте OPENAI_API_KEY "
-            "в файл .streamlit/secrets.toml."
+            "Ключ OpenAI API не настроен."
         )
 
     try:
@@ -609,6 +611,7 @@ def get_emily_reply(message):
             if LANG == "en" else
             f"Ошибка запроса к OpenAI: {error}"
         )
+
 
 
 def set_emily_query(query):
@@ -686,30 +689,88 @@ st.subheader("💬 Chat with Emily" if LANG == "en" else "💬 Чат с Emily")
 if "emily_mode" not in st.session_state:
     st.session_state.emily_mode = "demo"
 
-st.radio(
-    "Response mode" if LANG == "en" else "Режим ответов",
-    options=["demo", "ai"],
-    format_func=lambda mode: (
-        "Demo Mode" if mode == "demo" else "AI Mode"
-    ),
-    horizontal=True,
-    key="emily_mode"
-)
+if "ai_access_granted" not in st.session_state:
+    st.session_state.ai_access_granted = False
 
-if LANG == "en":
-    mode_caption = (
-        "Local Python logic"
-        if st.session_state.emily_mode == "demo"
-        else "Powered by OpenAI API"
-    )
+if not st.session_state.ai_access_granted:
+    st.session_state.emily_mode = "demo"
+
+    if LANG == "en":
+        st.caption("Demo Mode is available to everyone.")
+        st.markdown("**AI Mode is available by invitation.**")
+        access_input = st.text_input(
+            "Enter AI access code",
+            type="password",
+            key="ai_access_input"
+        )
+        if st.button("Unlock AI Mode", key="unlock_ai_mode"):
+            try:
+                expected_code = st.secrets.get("AI_ACCESS_CODE", "")
+            except Exception:
+                expected_code = ""
+
+            if expected_code and hmac.compare_digest(
+                access_input, str(expected_code)
+            ):
+                st.session_state.ai_access_granted = True
+                st.session_state.emily_mode = "demo"
+                st.rerun()
+            else:
+                st.error("Invalid access code.")
+    else:
+        st.caption("Демонстрационный режим доступен всем.")
+        st.markdown("**Доступ к AI Mode предоставляется по приглашению.**")
+        access_input = st.text_input(
+            "Введите код доступа к AI Mode",
+            type="password",
+            key="ai_access_input"
+        )
+        if st.button("Разблокировать AI Mode", key="unlock_ai_mode"):
+            try:
+                expected_code = st.secrets.get("AI_ACCESS_CODE", "")
+            except Exception:
+                expected_code = ""
+
+            if expected_code and hmac.compare_digest(
+                access_input, str(expected_code)
+            ):
+                st.session_state.ai_access_granted = True
+                st.session_state.emily_mode = "demo"
+                st.rerun()
+            else:
+                st.error("Неверный код доступа.")
 else:
-    mode_caption = (
-        "Локальная логика Python"
-        if st.session_state.emily_mode == "demo"
-        else "Работает через OpenAI API"
+    st.radio(
+        "Response mode" if LANG == "en" else "Режим ответов",
+        options=["demo", "ai"],
+        format_func=lambda mode: (
+            "Demo Mode" if mode == "demo" else "AI Mode"
+        ),
+        horizontal=True,
+        key="emily_mode"
     )
 
-st.caption(mode_caption)
+    if LANG == "en":
+        mode_caption = (
+            "Local Python logic"
+            if st.session_state.emily_mode == "demo"
+            else "Powered by OpenAI API"
+        )
+        lock_label = "Lock AI access"
+    else:
+        mode_caption = (
+            "Локальная логика Python"
+            if st.session_state.emily_mode == "demo"
+            else "Работает через OpenAI API"
+        )
+        lock_label = "Заблокировать AI Mode"
+
+    st.caption(mode_caption)
+
+    if st.button(lock_label, key="lock_ai_mode"):
+        st.session_state.ai_access_granted = False
+        st.session_state.emily_mode = "demo"
+        st.rerun()
 
 
 
